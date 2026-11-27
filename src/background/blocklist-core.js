@@ -19,6 +19,10 @@
   // storage.local: outcome of the downloads, shown on the options page
   const MAIN_LIST_STATUS_KEY = "main_list_status";
 
+  // Page Firefox opens after 3Blocker is removed (docs/index.html on GitHub Pages).
+  // No query string, so nothing about the user is sent.
+  const UNINSTALL_URL = "https://hb-ruby.github.io/3Blocker/";
+
   // Hostname regex allowing standard domain labels: letters, digits, hyphens, underscores (used in subdomains)
   // Each label 1-63 chars, labels separated by dots, at least two labels (domain + TLD)
   const HOSTNAME_LABEL_REGEX = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
@@ -535,6 +539,7 @@
     MAIN_LIST_REFRESH_MS,
     MAIN_LIST_RETRY_MS,
     MAIN_LIST_STATUS_KEY,
+    UNINSTALL_URL,
     isValidHostname,
     parseBlocklist,
     validateBlocklistCandidate,

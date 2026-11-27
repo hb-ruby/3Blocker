@@ -602,9 +602,27 @@ async function testAfterIdleUnload() {
   await browser.close();
 }
 
+// Removing the extension opens the removal page (docs/index.html on GitHub Pages)
+async function testUninstallPage() {
+  console.log("\n--- Removal page (Firefox) ---");
+  await launch();
+  const ext = await openExt("popup/popup.html");
+  await waitForBlocklist(ext);
+  const expected = await ext.evaluate(() => BlocklistCore.UNINSTALL_URL);
+  await browser.uninstallExtension(ADDON_ID);
+  let urls = [];
+  for (let i = 0; i < 50 && !urls.some((u) => u.startsWith(expected)); i++) {
+    await sleep(200);
+    urls = await Promise.all((await browser.pages()).map((p) => p.url()));
+  }
+  check(urls.some((u) => u === expected), "Removing 3Blocker opens the removal page with no query string", JSON.stringify(urls));
+  await browser.close();
+}
+
 (async () => {
   await testBlocking();
   await testAfterIdleUnload();
+  await testUninstallPage();
 
   const failed = results.filter((ok) => !ok).length;
   console.log(`\n${results.length - failed}/${results.length} Firefox checks passed`);

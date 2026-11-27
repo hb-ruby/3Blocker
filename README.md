@@ -27,6 +27,9 @@ unblocked and why.
 
 The block page can also display a custom message, set on the options page.
 
+If 3Blocker is removed, Firefox opens a short page ([hb-ruby.github.io/3Blocker](https://hb-ruby.github.io/3Blocker/))
+asking you to take a minute and explaining how to put it back. The page sends and stores nothing.
+
 ### How it works
 
 Every time you open a page, Firefox holds the request while 3Blocker checks the address. The first

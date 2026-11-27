@@ -256,6 +256,7 @@ function testMainListSource() {
   assertEqual(Core.MAIN_LIST_REFRESH_MS, 7 * 24 * 60 * 60 * 1000, "Downloads weekly");
   assertEqual(Core.MAIN_LIST_BUNDLED, "lists/hagezi-nsfw.txt", "Bundled copy path");
   assertEqual(Core.MAIN_LIST_STATUS_KEY, "main_list_status", "Download status in storage.local main_list_status");
+  assert(/^https:\/\/[^?#]+\/$/.test(Core.UNINSTALL_URL), "Uninstall page is https with no query string or fragment");
 
   const header = (n) => [
     "# Title: HaGeZi's NSFW - blocks adult content!",

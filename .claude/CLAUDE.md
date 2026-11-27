@@ -11,11 +11,12 @@ Firefox unloads the background after ~30 s idle, dropping the in-memory Sets unt
 - The weekly download is an `alarms` alarm (`refresh-main-list`, one-shot `when`, rescheduled after every attempt); `onAlarm` is registered at the top level and the alarm is re-created at startup if missing.
 - Blocking is `webRequest.onBeforeRequest` with `["blocking"]` on `main_frame`: Firefox holds the request through a wake-up, so nothing reaches the site (~0.65 s to the block page after a wake).
 - `data_collection_permissions: none` is required by AMO.
+- `runtime.setUninstallURL` is called at the top level too, so every start re-registers it.
 - Private windows: Firefox only supports spanning mode, so one background and one `storage.local` serve both; rules are shared.
 
 ## Layout
 
-`src/` is the only packaged folder; paths in `manifest.json` and `runtime.getURL()` are relative to it. Top level holds only README, LICENSE and npm files.
+`src/` is the only packaged folder; paths in `manifest.json` and `runtime.getURL()` are relative to it. Top level holds only README, LICENSE, npm files and `docs/`.
 
 | Path | Role |
 |---|---|
@@ -27,6 +28,7 @@ Firefox unloads the background after ~30 s idle, dropping the in-memory Sets unt
 | `popup/` | "Block site" / "Block page" for the current tab, then reloads it onto the block page. Only adds blocks. Header button (next to "Active") opens options. |
 | `options/` | Options page in a tab: custom blocklist and allowlist (add/remove, live-updates via `storage.onChanged`); main list card (domain count; last successful fetch, ▲ added / ▼ removed in that fetch, list version, next check, last error; "Check now"; follows `main_list_status` via `storage.onChanged`); collapsible "Block page message" (closed by default, Save / Reset / live preview, writes `storage.local.block_message` directly; Reset removes the key); collapsible "Unblock paragraph" (same pattern, `challenge_paragraph`, must be longer than the default); collapsible "Unblock log" (newest first, no clear button). Allowlist add and custom-block Remove open the challenge dialog. |
 | `blocked/` | Block page: headline from `block_message` or default, `*text*` in the yellow `.title-accent`, same font, smaller over 24 chars, hidden until read (no default flash). Shows URL, reason, matched rule, "Go back", "Allow this site" (custom and main-list blocks). |
+| `docs/index.html` (top level, not packaged) | Removal page: `runtime.setUninstallURL(UNINSTALL_URL)` (top level of `background.js`, no permission) makes Firefox open `https://hb-ruby.github.io/3Blocker/` after uninstall. Served by GitHub Pages from `main` `/docs`. Static and self-contained (CSP blocks scripts and outside requests), no query params so nothing about the user is sent. Firefox gives no hook before removal or on disable. |
 | `lists/hagezi-nsfw.txt` | Bundled HaGeZi NSFW copy (~1.3 MB, ~80k domains; first-run seed until the first download). `lists/LICENSE-hagezi.txt` is its GPL-3.0 license, which must ship with it. Not web-accessible. |
 | `tests/` | `test_blocklist.js` (unit, runs under Node or `gjs`), `firefox_e2e.js` (real headless Firefox). |
 | `dev/web-ext-config.mjs` | `sourceDir: src`, `artifactsDir: dist` (gitignored), `channel: unlisted`. npm scripts pass `--config` since web-ext only auto-finds it in the cwd. |
@@ -68,7 +70,6 @@ Adds go through `normalizeRule` (lowercase, trim, strip `scheme://` and `#fragme
 ## Status and ideas
 
 - Version **1.0.3** (adds the loosening challenge: typed paragraph + logged reason; time delays were considered and left out). The dev decides when to bump and sign.
-- Idea: removal page. `runtime.setUninstallURL` (top level, no permission) opens a tab after uninstall; it must be http(s), e.g. a static page on GitHub Pages from a `docs/` folder outside `src/`. Use no query params so nothing about the user is sent. Firefox gives no hook before removal or on disable.
 - Idea: re-enable notice. `storage.session` is cleared on disable, browser restart and install/update; if its flag is missing at startup and neither `onStartup` nor `onInstalled` fires (wait briefly, they can arrive late), it was a re-enable, so open an extension page saying 3Blocker was off (approximate duration from a saved last-active timestamp). Needs testing in Firefox.
 - Idea: add confirm button when blocking a site as well as a 5 minute grace period to remove rule if mistake
 - Idea: removal friction dependent on whether another personal app gets implemented

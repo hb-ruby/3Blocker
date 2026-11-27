@@ -12,6 +12,13 @@
 
 const REFRESH_ALARM = "refresh-main-list";
 
+// After removal, Firefox opens this page (set at the top level so every start re-registers it)
+if (typeof browser !== "undefined" && browser.runtime && browser.runtime.setUninstallURL) {
+  browser.runtime.setUninstallURL(BlocklistCore.UNINSTALL_URL).catch((err) => {
+    console.warn("Could not set the uninstall page:", err);
+  });
+}
+
 // In-memory runtime state
 let activeBlocklistSet = new Set();
 let userAllowlist = new Set();
