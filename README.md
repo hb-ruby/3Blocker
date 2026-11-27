@@ -5,17 +5,17 @@ It only blocks: there are no timers, schedules or statistics.
 
 ## Usage
 
-The main blocklist is the [Block List Project](https://blocklistproject.github.io/Lists/) porn list
-(about 950,000 domains). It's always on and **can't be overridden**: nothing you do in 3Blocker
-unblocks a site on it.
+The main blocklist is [HaGeZi's NSFW list](https://github.com/hagezi/dns-blocklists)
+(about 80,000 adult domains). It's always on and is updated automatically once a week.
 
 On top of that you have two lists of your own:
 
 - **Your blocklist** for any other site or page you want blocked. Click the toolbar button on
   the site and choose **Block site** (the whole site, e.g. `reddit.com` and all its subdomains) or
   **Block page** (just that exact address).
-- **Your allowlist** for exceptions to your own blocks, e.g. block `reddit.com` but allow
-  `reddit.com/r/science*`. Use **Allow this site** on the block page, or add it on the options page.
+- **Your allowlist** for exceptions to any block, your own or the main list's, e.g. block
+  `reddit.com` but allow `reddit.com/r/science*`, or allow a site the main list blocks by mistake.
+  Use **Allow this site** on the block page, or add it on the options page.
 
 Both lists can be viewed and edited on the options page (the list button in the popup).
 
@@ -32,8 +32,8 @@ The block page can also display a custom message, set on the options page.
 Every time you open a page, Firefox holds the request while 3Blocker checks the address. The first
 match decides:
 
-1. **Main blocklist**: blocked.
-2. **Your allowlist**: the page loads.
+1. **Your allowlist**: the page loads.
+2. **Main blocklist**: blocked.
 3. **Your blocklist**: blocked.
 4. **No match**: the page loads.
 
@@ -50,9 +50,11 @@ Rules on your own lists match like this:
 | `example.com/videos*` | Anything that fits the pattern, on any subdomain; `*` matches any text |
 
 The main blocklist only contains domains, so it always blocks whole sites (and their subdomains).
-It comes from the Block List Project and is bundled with the extension; it isn't downloaded or
-updated online. The project's repo is archived, so the list no longer changes. The options page
-shows its size.
+A copy comes with the extension, and once a week 3Blocker downloads the latest version from GitHub
+(or the jsDelivr mirror if GitHub fails) and replaces it, even if the new list is shorter. Only the
+list file is downloaded; nothing about you is sent. The options page shows the list's size and
+version, when it was last downloaded, how many domains that download added (▲) and removed (▼),
+when the next check is, and has a **Check now** button.
 
 - Only full page loads over `http`/`https` are checked, not images or scripts inside a page.
 - Sites that change their address without reloading the page (common on modern web apps)
@@ -83,20 +85,14 @@ for testing and building.
 npm install          # once
 npm start            # open Firefox with the extension loaded (temporary, from src/)
 npm test             # unit tests, web-ext lint, then end-to-end tests in headless Firefox
+npm run update-list  # refresh the bundled copy of the main blocklist before a release
 npm run build        # zip src/ into dist/ (unsigned)
 npm run sign         # signed .xpi in dist/ (see install above)
 ```
 
 The end-to-end tests need Firefox 140+ on `PATH` (or set `FIREFOX_BIN`) and network access.
 
-The main blocklist comes from the [Block List Project](https://github.com/blocklistproject/Lists).
-
-Source status:
-![source repo archived](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fblocklistproject%2FLists&query=%24.archived&label=source%20repo%20archived)
-![source last commit](https://img.shields.io/github/last-commit/blocklistproject/Lists?label=source%20last%20commit)
-![list URL](https://img.shields.io/website?url=https%3A%2F%2Fblocklistproject.github.io%2FLists%2Falt-version%2Fporn-nl.txt&label=list%20URL)
-(`true` = archived, read-only; `resource not found` = the repo was deleted.) The options page shows
-the same status.
-
-3Blocker itself is released under the [MIT License](LICENSE). The bundled blocklist is from the
-Block List Project and is public domain.
+3Blocker itself is released under the [MIT License](LICENSE). The main blocklist is
+[HaGeZi's DNS Blocklists](https://github.com/hagezi/dns-blocklists) NSFW list, licensed under the
+GNU GPL v3; the bundled copy (`src/lists/hagezi-nsfw.txt`) is shipped with its license in
+`src/lists/LICENSE-hagezi.txt`.

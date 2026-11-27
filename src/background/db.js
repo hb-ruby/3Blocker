@@ -59,8 +59,7 @@
           id: META_KEY,
           domainCount: 0,
           savedAt: null,
-          activeVersion: null,
-          bundledVersion: null
+          activeVersion: null
         });
       };
       req.onerror = () => reject(req.error);
@@ -92,7 +91,8 @@
    * 4. Cleans up old version chunks.
    *
    * @param {string[]} domains - Flat array of valid deduplicated domain strings.
-   * @param {object} metaInfo - { bundledVersion }: the extension version whose bundled list this is
+   * @param {object} metaInfo - stored with the list: { source: "bundled"|"fetched", listVersion,
+   *   listModified, extVersion } (extVersion: the extension version that last checked the cache)
    */
   async function saveBlocklistAtomic(domains, metaInfo = {}) {
     if (!Array.isArray(domains)) {
@@ -127,13 +127,12 @@
     const currentMeta = await getMetadata();
     const oldVersion = currentMeta.activeVersion;
 
-    const newMeta = {
+    const newMeta = Object.assign({}, metaInfo, {
       id: META_KEY,
       activeVersion: newVersion,
       domainCount: domains.length,
-      savedAt: new Date().toISOString(),
-      bundledVersion: metaInfo.bundledVersion || null
-    };
+      savedAt: new Date().toISOString()
+    });
 
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_META, "readwrite");
@@ -218,8 +217,7 @@
       id: META_KEY,
       domainCount: 0,
       savedAt: null,
-      activeVersion: null,
-      bundledVersion: null
+      activeVersion: null
     };
     const mockChunks = new Map();
 

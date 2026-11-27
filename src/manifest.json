@@ -16,6 +16,7 @@
     }
   },
   "permissions": [
+    "alarms",
     "storage",
     "unlimitedStorage",
     "webRequest",
@@ -45,7 +46,6 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "lists/blocklist.txt",
         "blocked/blocked.html",
         "blocked/blocked.css",
         "blocked/blocked.js"

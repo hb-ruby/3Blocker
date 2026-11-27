@@ -131,39 +131,57 @@ document.addEventListener("DOMContentLoaded", () => {
     }));
   }
 
-  // Main blocklist: size of the bundled list
+  // Main blocklist: size, last download and its changes (up = added, down = removed)
+  const fetchEl = (id) => document.getElementById(`fetch-${id}`);
+  const when = (ms) => new Date(ms).toLocaleString();
+
+  function diffBadge(arrow, n, cls, label) {
+    const span = document.createElement("span");
+    span.className = `diff ${cls}`;
+    span.textContent = `${arrow} ${n.toLocaleString()}`;
+    span.title = `${n.toLocaleString()} ${label}`;
+    span.setAttribute("aria-label", span.title);
+    return span;
+  }
+
   async function refreshStatus() {
     const status = await send({ type: "GET_STATUS" });
     if (!status || !status.success) return;
     const count = status.domainCount || 0;
     document.getElementById("mainlist-count").textContent = count > 0 ? `${count.toLocaleString()} domains` : "Empty";
-  }
 
-  // Is the list's GitHub repo still maintained? Asked once per page load (GitHub allows 60 unauthenticated requests an hour).
-  const SOURCE_STATES = {
-    active: ["Active", ""],
-    archived: ["Archived (read-only): the list no longer gets updates", "warn"],
-    deleted: ["Deleted: the bundled list stays in use", "error"],
-    unknown: ["Couldn't check", "muted"]
-  };
-
-  async function refreshSourceState() {
-    const el = document.getElementById("source-state");
-    let httpStatus = 0;
-    let body = null;
-    try {
-      const res = await fetch(BlocklistCore.SOURCE_REPO_API, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" });
-      httpStatus = res.status;
-      body = await res.json().catch(() => null);
-    } catch (e) {
-      // offline: stays unknown
+    const f = status.fetch || {};
+    const listDate = status.listModified ? ` (list of ${when(Date.parse(status.listModified))})` : "";
+    fetchEl("last").textContent = f.lastSuccessAt
+      ? when(f.lastSuccessAt)
+      : `Not yet: using the copy bundled with 3Blocker${listDate}`;
+    fetchEl("version").textContent = status.listVersion || "Unknown";
+    if (f.lastSuccessAt) {
+      fetchEl("changes").replaceChildren(
+        diffBadge("▲", f.added || 0, "diff-added", "domains added"),
+        diffBadge("▼", f.removed || 0, "diff-removed", "domains removed")
+      );
+    } else {
+      fetchEl("changes").textContent = "None yet";
     }
-    const state = BlocklistCore.sourceRepoState(httpStatus, body);
-    const [text, cls] = SOURCE_STATES[state];
-    el.textContent = text;
-    el.className = `source-state ${cls}`.trim();
-    el.dataset.state = state;
+    fetchEl("next").textContent = f.nextCheckAt ? when(f.nextCheckAt) : "Within a few minutes";
+    // Only show the error if the last attempt failed (a later success clears it)
+    fetchEl("error").textContent = f.lastError
+      ? `Last download failed (${when(f.lastAttemptAt)}): ${f.lastError}. Still using the list from before.`
+      : "";
   }
+
+  const fetchNow = fetchEl("now");
+  fetchNow.addEventListener("click", async () => {
+    fetchNow.disabled = true;
+    fetchEl("message").textContent = "Downloading…";
+    const res = await send({ type: "REFRESH_MAIN_LIST" });
+    fetchEl("message").textContent = res && res.success
+      ? `Updated: ${res.count.toLocaleString()} domains.`
+      : "Download failed.";
+    fetchNow.disabled = false;
+    await refreshStatus();
+  });
 
   // Block page message: saved straight to storage.local, previewed as you type
   const message = {
@@ -300,10 +318,10 @@ document.addEventListener("DOMContentLoaded", () => {
       refresh();
     }
     if (area === "local" && changes[BlocklistCore.UNBLOCK_LOG_KEY]) refreshLog();
+    if (area === "local" && changes[BlocklistCore.MAIN_LIST_STATUS_KEY]) refreshStatus();
   });
 
   refresh();
   refreshLog();
   refreshStatus();
-  refreshSourceState();
 });

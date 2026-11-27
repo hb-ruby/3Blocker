@@ -5,10 +5,19 @@
 (function (global) {
   "use strict";
 
-  // GitHub repo the bundled lists/blocklist.txt came from (alt-version/porn-nl.txt); the options
-  // page shows whether it is active, archived or gone. The list itself is never downloaded.
-  const SOURCE_REPO = "blocklistproject/Lists";
-  const SOURCE_REPO_API = `https://api.github.com/repos/${SOURCE_REPO}`;
+  // Main blocklist: HaGeZi's NSFW list (wildcard "onlydomains" format: one domain per line, each
+  // also covering its subdomains). A copy is bundled in lists/; the background downloads a fresh one
+  // weekly, trying each URL in turn. The list may shrink between downloads.
+  const MAIN_LIST_HOMEPAGE = "https://github.com/hagezi/dns-blocklists";
+  const MAIN_LIST_BUNDLED = "lists/hagezi-nsfw.txt";
+  const MAIN_LIST_URLS = [
+    "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/nsfw-onlydomains.txt",
+    "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/nsfw-onlydomains.txt"
+  ];
+  const MAIN_LIST_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
+  const MAIN_LIST_RETRY_MS = 6 * 60 * 60 * 1000;
+  // storage.local: outcome of the downloads, shown on the options page
+  const MAIN_LIST_STATUS_KEY = "main_list_status";
 
   // Hostname regex allowing standard domain labels: letters, digits, hyphens, underscores (used in subdomains)
   // Each label 1-63 chars, labels separated by dots, at least two labels (domain + TLD)
@@ -114,15 +123,13 @@
   }
 
   /**
-   * Validation before swap:
-   * Reject the download if it's empty, far smaller than the current list (<50%),
-   * or contains non-hostname junk (e.g., HTML response or high invalid line ratio).
+   * Validation before swap: reject a list that is empty or contains non-hostname junk
+   * (e.g. an HTML error page or a high invalid line ratio). Shrinking is allowed.
    *
    * @param {{ domains: string[], stats: object }} parsedResult
-   * @param {number} cachedCount
    * @returns {{ valid: boolean, error: string | null }}
    */
-  function validateBlocklistCandidate(parsedResult, cachedCount = 0) {
+  function validateBlocklistCandidate(parsedResult) {
     if (!parsedResult || !parsedResult.domains) {
       return { valid: false, error: "Candidate is missing domains data" };
     }
@@ -134,15 +141,7 @@
       return { valid: false, error: "Blocklist candidate is completely empty (0 valid domains)" };
     }
 
-    // 2. Reject if far smaller than current list (<50% of cached count)
-    if (cachedCount > 0 && count < cachedCount * 0.5) {
-      return {
-        valid: false,
-        error: `Candidate count (${count}) is far smaller than cached count (${cachedCount}) (<50% threshold)`
-      };
-    }
-
-    // 3. Junk validation: check if non-empty, non-comment lines have excessive error rate
+    // 2. Junk validation: check if non-empty, non-comment lines have excessive error rate
     const nonCommentTotal = parsedResult.stats.total - parsedResult.stats.empty - parsedResult.stats.comments;
     if (nonCommentTotal > 0) {
       const invalidRatio = parsedResult.stats.invalid / nonCommentTotal;
@@ -165,6 +164,88 @@
     }
 
     return { valid: true, error: null };
+  }
+
+  /**
+   * Read the "# Key: value" header of a HaGeZi list.
+   * @returns {{ title: string, version: string, modified: string|null, entries: number|null }}
+   *   modified is an ISO date string; version looks like "2026.1127.0854.04"
+   */
+  function parseListHeader(rawText) {
+    const header = { title: "", version: "", modified: null, entries: null };
+    if (typeof rawText !== "string") return header;
+    const lines = rawText.slice(0, 4000).split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.startsWith("#")) {
+        if (line.trim()) break;
+        continue;
+      }
+      const m = line.match(/^#\s*([^:]+):\s*(.*)$/);
+      if (!m) continue;
+      const key = m[1].trim().toLowerCase();
+      const value = m[2].trim();
+      if (key === "title") header.title = value;
+      else if (key === "version") header.version = value;
+      else if (key === "number of entries") header.entries = /^\d+$/.test(value) ? Number(value) : null;
+      else if (key === "last modified") {
+        const t = Date.parse(value);
+        header.modified = Number.isNaN(t) ? null : new Date(t).toISOString();
+      }
+    }
+    return header;
+  }
+
+  /**
+   * Compare two list versions ("2026.1127.0854.04") part by part as numbers.
+   * A missing or empty version is older than any real one.
+   * @returns {number} negative if a < b, 0 if equal, positive if a > b
+   */
+  function compareListVersions(a, b) {
+    const pa = String(a || "").split(".").filter(Boolean).map(Number);
+    const pb = String(b || "").split(".").filter(Boolean).map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const x = pa[i] || 0;
+      const y = pb[i] || 0;
+      if (x !== y) return x - y;
+    }
+    return 0;
+  }
+
+  /**
+   * Parse and check a main list (downloaded or bundled): a HaGeZi NSFW header, clean domain lines,
+   * and no fewer domains than the header announces (allowing 2% for lines we reject), so a cut-off
+   * download is refused.
+   * @returns {{ valid: true, domains: string[], header: object } | { valid: false, error: string }}
+   */
+  function validateMainList(rawText) {
+    if (typeof rawText !== "string" || !rawText.trim()) return { valid: false, error: "Empty download" };
+    const header = parseListHeader(rawText);
+    if (!/hagezi/i.test(header.title) || !/nsfw/i.test(header.title)) {
+      return { valid: false, error: "Not HaGeZi's NSFW list" };
+    }
+    const parsed = parseBlocklist(rawText);
+    const check = validateBlocklistCandidate(parsed);
+    if (!check.valid) return { valid: false, error: check.error };
+    if (header.entries !== null && parsed.domains.length < header.entries * 0.98) {
+      return { valid: false, error: `Incomplete list: ${parsed.domains.length} of ${header.entries} domains` };
+    }
+    return { valid: true, domains: parsed.domains, header };
+  }
+
+  /**
+   * How many domains a new list adds and removes compared with the current one.
+   * @param {Set<string>} oldSet
+   * @param {string[]} newDomains
+   * @returns {{ added: number, removed: number }}
+   */
+  function diffDomainLists(oldSet, newDomains) {
+    const newSet = newDomains instanceof Set ? newDomains : new Set(newDomains || []);
+    const old = oldSet instanceof Set ? oldSet : new Set(oldSet || []);
+    let added = 0;
+    for (const d of newSet) if (!old.has(d)) added++;
+    let removed = 0;
+    for (const d of old) if (!newSet.has(d)) removed++;
+    return { added, removed };
   }
 
   /**
@@ -290,15 +371,14 @@
   }
 
   /**
-   * Check a URL against the Main Blocklist Set, User Allowlist, and User Custom Blocks.
-   * The main blocklist comes first, so the allowlist can't override it; the allowlist only
-   * carves exceptions out of the user's own custom blocks, which come last.
+   * Check a URL against the User Allowlist, Main Blocklist Set, and User Custom Blocks, in that order.
+   * The allowlist comes first, so the user can allow any site, including main-listed ones.
    *
    * @param {string} urlString
    * @param {object} stores
    * @param {Set<string>|Array<string>} stores.allowlist - domains, exact URLs or wildcard rules allowed by user
    * @param {Set<string>|Array<string>} stores.customBlocks - domains, exact URLs or wildcard rules blocked by user
-   * @param {Set<string>} stores.mainBlocklistSet - fast Set containing live/bundled blocklist domains
+   * @param {Set<string>} stores.mainBlocklistSet - fast Set containing the main blocklist domains
    * @returns {{ blocked: boolean, reason: "allowlisted"|"custom_block"|"main_blocklist"|"allowed", matchedRule: string|null }}
    */
   function checkUrlPrecedence(urlString, stores) {
@@ -318,20 +398,19 @@
     const parentDomains = getParentDomains(host);
 
     const toSet = (rules) => (rules instanceof Set ? rules : new Set(rules || []));
-    const allowlistSet = toSet(stores.allowlist);
     const mainSet = toSet(stores.mainBlocklistSet);
 
-    // 1. Main blocklist (host and parent domains): nothing can allow these
+    // 1. User allowlist: wins over both blocklists
+    const allowed = findMatchingRule(toSet(stores.allowlist), exactPageUrl, parentDomains, pathAndQuery);
+    if (allowed) {
+      return { blocked: false, reason: "allowlisted", matchedRule: allowed };
+    }
+
+    // 2. Main blocklist (host and parent domains)
     for (const d of parentDomains) {
       if (mainSet.has(d)) {
         return { blocked: true, reason: "main_blocklist", matchedRule: d };
       }
-    }
-
-    // 2. User allowlist: carve-outs from the user's own blocks
-    const allowed = findMatchingRule(allowlistSet, exactPageUrl, parentDomains, pathAndQuery);
-    if (allowed) {
-      return { blocked: false, reason: "allowlisted", matchedRule: allowed };
     }
 
     // 3. User custom blocks
@@ -342,39 +421,6 @@
 
     // 4. Not blocked
     return { blocked: false, reason: "allowed", matchedRule: null };
-  }
-
-  /**
-   * The main-blocklist domain a user rule's host falls under (the host itself or a parent),
-   * or null. Used to refuse allowlist rules that could never take effect. A rule with `*` in
-   * its host can't be checked this way; the precedence order still keeps it from working.
-   *
-   * @param {string} rule - a normalized rule (`host`, `host/path?query`, or a wildcard pattern)
-   * @param {Set<string>} mainSet
-   * @returns {string|null}
-   */
-  function mainBlocklistMatchForRule(rule, mainSet) {
-    if (typeof rule !== "string" || !mainSet) return null;
-    const host = rule.split(/[/?]/)[0].replace(/:\d+$/, "");
-    if (!host || host.includes("*")) return null;
-    for (const d of getParentDomains(host)) {
-      if (mainSet.has(d)) return d;
-    }
-    return null;
-  }
-
-  /**
-   * Read the GitHub API answer for SOURCE_REPO_API: 404 means the repo was deleted (or made
-   * private); 200 tells archived from active. Anything else (rate limit, network) is unknown.
-   *
-   * @param {number} httpStatus - 0 if the request failed
-   * @param {object|null} body - parsed JSON for a 200
-   * @returns {"active"|"archived"|"deleted"|"unknown"}
-   */
-  function sourceRepoState(httpStatus, body) {
-    if (httpStatus === 404) return "deleted";
-    if (httpStatus !== 200 || !body || typeof body.archived !== "boolean") return "unknown";
-    return body.archived ? "archived" : "active";
   }
 
   // Block page headline: the user's own message (storage.local BLOCK_MESSAGE_KEY) or the default.
@@ -483,17 +529,23 @@
 
   // Export module for both browser and Node/CJS environments
   const CoreModule = {
-    SOURCE_REPO,
-    SOURCE_REPO_API,
+    MAIN_LIST_HOMEPAGE,
+    MAIN_LIST_BUNDLED,
+    MAIN_LIST_URLS,
+    MAIN_LIST_REFRESH_MS,
+    MAIN_LIST_RETRY_MS,
+    MAIN_LIST_STATUS_KEY,
     isValidHostname,
     parseBlocklist,
     validateBlocklistCandidate,
+    parseListHeader,
+    compareListVersions,
+    validateMainList,
+    diffDomainLists,
     getParentDomains,
     normalizeRule,
     popupRulesForUrl,
     checkUrlPrecedence,
-    mainBlocklistMatchForRule,
-    sourceRepoState,
     BLOCK_MESSAGE_KEY,
     BLOCK_MESSAGE_MAX,
     DEFAULT_BLOCK_MESSAGE,

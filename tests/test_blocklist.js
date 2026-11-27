@@ -46,14 +46,12 @@ async function runTests() {
   testValidationBeforeSwap();
   testParentDomainTraversal();
   testPrecedenceRules();
-  testNoLiveRefresh();
+  testMainListSource();
   testAtomicSwap();
   testWildcardRules();
   testNormalizeRule();
   testBlockMessage();
   testPopupRules();
-  testMainBlocklistMatchForRule();
-  testSourceRepoState();
   testChallenge();
   await testUnblockLog();
 
@@ -135,23 +133,17 @@ https://not-a-domain.com/path
 function testValidationBeforeSwap() {
   print("\n--- 3. Validation Before Swap Tests ---");
 
-  const cachedCount = 100000;
-
   // 1. Empty download
-  const emptyRes = Core.validateBlocklistCandidate({ domains: [], stats: { total: 0, valid: 0, invalid: 0, empty: 0, comments: 0 } }, cachedCount);
+  const emptyRes = Core.validateBlocklistCandidate({ domains: [], stats: { total: 0, valid: 0, invalid: 0, empty: 0, comments: 0 } });
   assert(!emptyRes.valid, "Reject empty download candidate");
 
-  // 2. Far smaller than current list (< 50%)
-  const smallRes = Core.validateBlocklistCandidate({ domains: new Array(40000).fill("test.com"), stats: { total: 40000, valid: 40000, invalid: 0, empty: 0, comments: 0 } }, cachedCount);
-  assert(!smallRes.valid, "Reject download that is < 50% of cached count");
+  // 2. The list may shrink: a much smaller list is still accepted
+  const smallRes = Core.validateBlocklistCandidate({ domains: new Array(40000).fill("test.com"), stats: { total: 40000, valid: 40000, invalid: 0, empty: 0, comments: 0 } });
+  assert(smallRes.valid, "Accept a list far smaller than the current one (shrinking is allowed)");
 
-  // 3. Acceptable drop (>= 50%)
-  const okRes = Core.validateBlocklistCandidate({ domains: new Array(85000).fill("test.com"), stats: { total: 85000, valid: 85000, invalid: 0, empty: 0, comments: 0 } }, cachedCount);
-  assert(okRes.valid, "Accept candidate that is >= 50% of cached count");
-
-  // 4. First run (cachedCount = 0)
-  const initialRes = Core.validateBlocklistCandidate({ domains: ["site1.com", "site2.com"], stats: { total: 2, valid: 2, invalid: 0, empty: 0, comments: 0 } }, 0);
-  assert(initialRes.valid, "Accept valid initial candidate when cache is empty");
+  // 3. Small valid list
+  const initialRes = Core.validateBlocklistCandidate({ domains: ["site1.com", "site2.com"], stats: { total: 2, valid: 2, invalid: 0, empty: 0, comments: 0 } });
+  assert(initialRes.valid, "Accept a small valid list");
 
   // 5. HTML error page junk detection
   const htmlJunk = {
@@ -207,18 +199,24 @@ function testPrecedenceRules() {
   assert(r2.blocked, "sub.deep.adult-hub.com is blocked by parent adult-hub.com");
   assertEqual(r2.matchedRule, "adult-hub.com", "Matched parent rule");
 
-  // 3. The allowlist can't override the main blocklist
+  // 3. The allowlist overrides the main blocklist
   const r3 = Core.checkUrlPrecedence("https://allowed.adult-hub.com/home", stores);
-  assert(r3.blocked, "allowed.adult-hub.com stays blocked although it is allowlisted");
-  assertEqual(r3.reason, "main_blocklist", "Reason is main_blocklist, not allowlisted");
+  assert(!r3.blocked, "allowed.adult-hub.com is allowed although its parent is main-listed");
+  assertEqual(r3.reason, "allowlisted", "Reason is allowlisted");
+  assertEqual(r3.matchedRule, "allowed.adult-hub.com", "Matched the allowlist rule");
+  const r3b = Core.checkUrlPrecedence("https://adult-hub.com/home", stores);
+  assert(r3b.blocked && r3b.reason === "main_blocklist", "Allowing a subdomain leaves the listed parent blocked");
 
-  // 4. Not even an exact-page allowlist rule
+  // 4. An exact-page allowlist rule frees only that page
   const r4 = Core.checkUrlPrecedence("https://evil.com/safe-portal", stores);
-  assert(r4.blocked && r4.reason === "main_blocklist", "evil.com/safe-portal stays blocked by the main blocklist");
+  assert(!r4.blocked && r4.reason === "allowlisted", "evil.com/safe-portal is allowed by a page rule");
+  const r4b = Core.checkUrlPrecedence("https://evil.com/other", stores);
+  assert(r4b.blocked && r4b.reason === "main_blocklist", "Other pages of evil.com stay blocked");
 
-  // 4b. Wildcard allowlist rules can't either
-  const wild = { ...stores, allowlist: new Set(["*adult*"]) };
-  assert(Core.checkUrlPrecedence("https://adult-hub.com/", wild).blocked, "A wildcard allowlist rule can't override the main blocklist");
+  // 4b. Wildcard allowlist rules work on main-listed sites too
+  const wild = { ...stores, allowlist: new Set(["adult-hub.com/docs*"]) };
+  assert(!Core.checkUrlPrecedence("https://www.adult-hub.com/docs/help", wild).blocked, "A wildcard allowlist rule overrides the main blocklist");
+  assert(Core.checkUrlPrecedence("https://adult-hub.com/videos", wild).blocked, "Pages outside the wildcard stay blocked");
 
   // 4c. The allowlist still carves exceptions out of custom blocks
   const carve = { allowlist: new Set(["reddit.com/r/science"]), customBlocks: new Set(["reddit.com"]), mainBlocklistSet: new Set(["nsfw.reddit.com"]) };
@@ -229,7 +227,9 @@ function testPrecedenceRules() {
   const carveSite = { ...carve, allowlist: new Set(["reddit.com"]) };
   assert(!Core.checkUrlPrecedence("https://old.reddit.com/", carveSite).blocked, "Allowlisting a site lifts its custom block");
   const c3 = Core.checkUrlPrecedence("https://nsfw.reddit.com/", carveSite);
-  assert(c3.blocked && c3.reason === "main_blocklist", "Allowlisting a parent domain doesn't free a main-listed subdomain");
+  assert(!c3.blocked && c3.reason === "allowlisted", "Allowlisting a parent domain also frees a main-listed subdomain");
+  const c4 = Core.checkUrlPrecedence("https://nsfw.reddit.com/", carve);
+  assert(c4.blocked && c4.reason === "main_blocklist", "Main list beats custom blocks when nothing is allowed");
 
   // 5. Custom Blocklist works for unlisted domain
   const r5 = Core.checkUrlPrecedence("https://custom-distraction.com/feed", stores);
@@ -249,10 +249,59 @@ function testPrecedenceRules() {
   assertEqual(r8.reason, "allowed", "Reason is allowed");
 }
 
-function testNoLiveRefresh() {
-  print("\n--- 6. No live refresh (bundled list only) ---");
-  assert(!("LIVE_BLOCKLIST_URL" in Core), "No live blocklist URL is exported");
-  assert(!("calculateBackoffDelay" in Core), "No retry backoff is exported");
+function testMainListSource() {
+  print("\n--- 6. Main list source (HaGeZi NSFW, weekly download) ---");
+  assert(Core.MAIN_LIST_URLS.length === 2 && Core.MAIN_LIST_URLS.every((u) => u.startsWith("https://") && u.endsWith("/wildcard/nsfw-onlydomains.txt")),
+    "Downloads HaGeZi's wildcard NSFW list, with a mirror");
+  assertEqual(Core.MAIN_LIST_REFRESH_MS, 7 * 24 * 60 * 60 * 1000, "Downloads weekly");
+  assertEqual(Core.MAIN_LIST_BUNDLED, "lists/hagezi-nsfw.txt", "Bundled copy path");
+  assertEqual(Core.MAIN_LIST_STATUS_KEY, "main_list_status", "Download status in storage.local main_list_status");
+
+  const header = (n) => [
+    "# Title: HaGeZi's NSFW - blocks adult content!",
+    "# Last modified: 26 Nov 2026 23:50 UTC",
+    "# Version: 2026.1126.2350.30",
+    "# Syntax: Domains (without subdomains)",
+    `# Number of entries: ${n}`,
+    "#"
+  ].join("\n");
+  const list = (n, count = n) => header(n) + "\n" + Array.from({ length: count }, (_, i) => `site${i}.com`).join("\n") + "\n";
+
+  const h = Core.parseListHeader(list(3));
+  assertEqual(h.title, "HaGeZi's NSFW - blocks adult content!", "Header title");
+  assertEqual(h.version, "2026.1126.2350.30", "Header version");
+  assertEqual(h.modified, "2026-11-26T23:50:00.000Z", "Header date as ISO");
+  assertEqual(h.entries, 3, "Header entry count");
+  assertEqual(Core.parseListHeader("example.com\n# Title: late").title, "", "Header stops at the first entry");
+
+  assert(Core.compareListVersions("2026.1127.0854.04", "2026.1126.2350.30") > 0, "Newer version compares greater");
+  assert(Core.compareListVersions("2026.1126.2350.30", "2026.1126.2350.30") === 0, "Same version is equal");
+  assert(Core.compareListVersions("2026.1126.2350.9", "2026.1126.2350.10") < 0, "Parts compare as numbers");
+  assert(Core.compareListVersions("2026.1126.2350.30", null) > 0, "Any version beats a missing one");
+
+  const ok = Core.validateMainList(list(100));
+  assert(ok.valid && ok.domains.length === 100 && ok.header.version === "2026.1126.2350.30", "A complete list is accepted");
+  assert(!Core.validateMainList(list(100, 50)).valid, "A cut-off download (fewer domains than the header says) is refused");
+  assert(Core.validateMainList(list(100, 99)).valid, "A couple of rejected lines are tolerated");
+  assert(!Core.validateMainList("site.com\nother.com").valid, "A list without HaGeZi's NSFW header is refused");
+  assert(!Core.validateMainList("<!DOCTYPE html><html>404</html>").valid, "An HTML page is refused");
+  assert(!Core.validateMainList("").valid, "An empty download is refused");
+  assert(!Core.validateMainList(header(0) + "\n").valid, "A list with no domains is refused");
+
+  const diff = Core.diffDomainLists(new Set(["a.com", "b.com", "c.com"]), ["b.com", "c.com", "d.com", "e.com"]);
+  assertEqual(JSON.stringify(diff), JSON.stringify({ added: 2, removed: 1 }), "Diff counts added and removed domains");
+  assertEqual(JSON.stringify(Core.diffDomainLists(new Set(), ["a.com"])), JSON.stringify({ added: 1, removed: 0 }), "Diff from an empty list");
+
+  // The bundled copy itself must pass the same checks as a download
+  let bundledText = null;
+  if (typeof require === "function") {
+    bundledText = require("fs").readFileSync(require("path").join(__dirname, "..", "src", Core.MAIN_LIST_BUNDLED), "utf8");
+  } else if (isGjs) {
+    bundledText = new TextDecoder().decode(imports.gi.GLib.file_get_contents("./src/" + Core.MAIN_LIST_BUNDLED)[1]);
+  }
+  const bundled = Core.validateMainList(bundledText);
+  assert(bundled.valid && bundled.domains.length > 50000, `Bundled list is a valid HaGeZi NSFW list (${bundled.domains ? bundled.domains.length : bundled.error})`);
+  assert(bundled.valid && bundled.domains.includes("pornhub.com") && bundled.domains.includes("xvideos.com"), "Bundled list has the sites the e2e test visits");
 }
 
 function testAtomicSwap() {
@@ -330,31 +379,6 @@ function testPopupRules() {
   assert(Core.checkUrlPrecedence("https://old.reddit.com/r/x", stores).blocked, "A site rule blocks the other subdomains");
   assert(Core.checkUrlPrecedence("https://www.youtube.com/watch?v=abc", stores).blocked, "A page rule blocks that page");
   assert(!Core.checkUrlPrecedence("https://www.youtube.com/watch?v=xyz", stores).blocked, "A page rule leaves other queries open");
-}
-
-function testMainBlocklistMatchForRule() {
-  print("\n--- Allowlist rules that the main blocklist would override ---");
-  const main = new Set(["adult-hub.com", "nsfw.reddit.com"]);
-  const m = (rule) => Core.mainBlocklistMatchForRule(rule, main);
-  assertEqual(m("adult-hub.com"), "adult-hub.com", "A listed domain is refused");
-  assertEqual(m("www.adult-hub.com"), "adult-hub.com", "A subdomain of a listed domain is refused");
-  assertEqual(m("adult-hub.com/some/page?x=1"), "adult-hub.com", "A page on a listed domain is refused");
-  assertEqual(m("adult-hub.com:8080/x"), "adult-hub.com", "A port doesn't hide the host");
-  assertEqual(m("nsfw.reddit.com/r/x"), "nsfw.reddit.com", "A listed subdomain is refused");
-  assertEqual(m("reddit.com"), null, "A parent of a listed subdomain is allowed (the subdomain stays blocked)");
-  assertEqual(m("example.com"), null, "An unlisted domain is allowed");
-  assertEqual(m("adult-hub.com*"), null, "A wildcard host can't be checked (precedence still blocks it)");
-}
-
-function testSourceRepoState() {
-  print("\n--- Main blocklist source repo status ---");
-  assertEqual(Core.SOURCE_REPO_API, "https://api.github.com/repos/blocklistproject/Lists", "Checks the repo behind the list URL");
-  assertEqual(Core.sourceRepoState(200, { archived: true }), "archived", "Archived repo");
-  assertEqual(Core.sourceRepoState(200, { archived: false }), "active", "Active repo");
-  assertEqual(Core.sourceRepoState(404, { message: "Not Found" }), "deleted", "Deleted repo (404)");
-  assertEqual(Core.sourceRepoState(403, { message: "API rate limit exceeded" }), "unknown", "Rate limited is unknown, not deleted");
-  assertEqual(Core.sourceRepoState(0, null), "unknown", "Network failure is unknown");
-  assertEqual(Core.sourceRepoState(200, {}), "unknown", "Unexpected answer is unknown");
 }
 
 function testBlockMessage() {

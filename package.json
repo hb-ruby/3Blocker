@@ -9,6 +9,7 @@
     "test:unit": "node -e \"globalThis.print = console.log; require('./tests/test_blocklist.js')\"",
     "lint": "web-ext lint --config dev/web-ext-config.mjs",
     "test:firefox": "node tests/firefox_e2e.js",
+    "update-list": "curl -fsSL -o src/lists/hagezi-nsfw.txt https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/nsfw-onlydomains.txt && npm run test:unit",
     "start": "web-ext run --config dev/web-ext-config.mjs",
     "build": "web-ext build --config dev/web-ext-config.mjs",
     "sign": "node --env-file=.env node_modules/web-ext/bin/web-ext.js sign --config dev/web-ext-config.mjs"

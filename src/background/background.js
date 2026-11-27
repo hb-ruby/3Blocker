@@ -1,13 +1,16 @@
 /**
  * 3Blocker Background Script
- * Intercepts top-level page requests via blocking webRequest.onBeforeRequest,
- * and enforces multi-tier precedence. The main blocklist is the copy bundled in lists/blocklist.txt;
- * it is never downloaded (the source repo was archived in 2026-10, so the list no longer changes).
+ * Intercepts top-level page requests via blocking webRequest.onBeforeRequest and enforces the
+ * precedence: user allowlist > main blocklist > user custom blocks.
+ * The main blocklist is HaGeZi's NSFW list: a copy is bundled (lists/hagezi-nsfw.txt) and a fresh
+ * one is downloaded weekly (alarm), replacing it even if it is smaller.
  *
  * Firefox runs MV3 backgrounds as event pages that are unloaded when idle. Every event listener
  * is therefore registered synchronously at the top level (so Firefox can wake us for it), and
  * anything that needs the lists waits on `backgroundReady` first.
  */
+
+const REFRESH_ALARM = "refresh-main-list";
 
 // In-memory runtime state
 let activeBlocklistSet = new Set();
@@ -40,24 +43,44 @@ async function initBackground() {
     });
   }
 
-  // 2. Load the main blocklist from the IndexedDB cache, unless it is missing or wasn't made from
-  //    this version's bundled file (e.g. an older version's online download): then re-read
-  //    the bundled file. Parsing 18 MB on every wake would be slow, hence the cache.
+  // 2. Load the main blocklist from the IndexedDB cache. After an install or update (the cache
+  //    was last checked by another extension version), use the bundled copy instead if it is newer
+  //    than the cached one, or if there is no usable cache (e.g. an older version's list).
   try {
     const loaded = await BlocklistDB.loadActiveBlocklist();
-    blocklistMeta = loaded.meta;
+    const meta = loaded.meta || {};
+    const usable = loaded.domains && loaded.domains.size > 0 && (meta.source === "bundled" || meta.source === "fetched");
 
-    if (loaded.domains && loaded.domains.size > 0 && blocklistMeta.bundledVersion === extensionVersion()) {
-      activeBlocklistSet = loaded.domains;
-      console.log(`Loaded ${activeBlocklistSet.size} domains from IndexedDB cache.`);
+    if (usable && meta.extVersion === extensionVersion()) {
+      useCached(loaded);
+    } else if (usable) {
+      const bundled = await readBundledList();
+      if (bundled && BlocklistCore.compareListVersions(bundled.header.version, meta.listVersion) > 0) {
+        await saveMainList(bundled, "bundled");
+      } else {
+        blocklistMeta = await BlocklistDB.setMetadata({ extVersion: extensionVersion() });
+        useCached(loaded);
+      }
     } else {
-      console.log("Loading bundled blocklist.txt into IndexedDB...");
       await loadBundledBlocklist();
     }
   } catch (dbErr) {
     console.warn("Could not load from IndexedDB, loading bundled list:", dbErr);
     await loadBundledBlocklist();
   }
+
+  // 3. Make sure the weekly download is scheduled (alarms don't always survive a browser restart)
+  try {
+    await ensureRefreshAlarm();
+  } catch (alarmErr) {
+    console.warn("Could not schedule the main list download:", alarmErr);
+  }
+}
+
+function useCached(loaded) {
+  blocklistMeta = loaded.meta;
+  activeBlocklistSet = loaded.domains;
+  console.log(`Loaded ${activeBlocklistSet.size} domains from IndexedDB cache.`);
 }
 
 function extensionVersion() {
@@ -66,38 +89,129 @@ function extensionVersion() {
     : "dev";
 }
 
+// Read and check the bundled list; null if that fails
+async function readBundledList() {
+  try {
+    const response = await fetch(browser.runtime.getURL(BlocklistCore.MAIN_LIST_BUNDLED));
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = BlocklistCore.validateMainList(await response.text());
+    if (!result.valid) throw new Error(result.error);
+    return result;
+  } catch (err) {
+    console.error("Critical: Could not read the bundled blocklist:", err);
+    return null;
+  }
+}
+
 /**
- * Load the bundled main blocklist (lists/blocklist.txt) and cache it in IndexedDB.
+ * Load the bundled main blocklist and cache it in IndexedDB.
  */
 async function loadBundledBlocklist() {
-  try {
-    const fallbackUrl = (typeof browser !== "undefined" && browser.runtime && browser.runtime.getURL)
-      ? browser.runtime.getURL("lists/blocklist.txt")
-      : "lists/blocklist.txt";
+  const bundled = await readBundledList();
+  if (bundled) await saveMainList(bundled, "bundled");
+}
 
-    const response = await fetch(fallbackUrl);
-    if (!response.ok) {
-      throw new Error(`Failed to read bundled blocklist: HTTP ${response.status}`);
-    }
+// Store a checked list ({ domains, header }) in IndexedDB and make it the active one
+async function saveMainList(list, source) {
+  blocklistMeta = await BlocklistDB.saveBlocklistAtomic(list.domains, {
+    source,
+    listVersion: list.header.version || null,
+    listModified: list.header.modified || null,
+    extVersion: extensionVersion()
+  });
+  activeBlocklistSet = new Set(list.domains);
+  console.log(`Loaded ${source} blocklist with ${activeBlocklistSet.size} domains.`);
+}
 
-    const text = await response.text();
-    const parsed = BlocklistCore.parseBlocklist(text);
-    const validation = BlocklistCore.validateBlocklistCandidate(parsed, 0);
+/**
+ * Weekly download of the main list. The status (last success, last error, added/removed counts)
+ * lives in storage.local so the options page can show it and follow changes.
+ */
+async function getListStatus() {
+  const data = await browser.storage.local.get(BlocklistCore.MAIN_LIST_STATUS_KEY);
+  return data[BlocklistCore.MAIN_LIST_STATUS_KEY] || {};
+}
 
-    if (!validation.valid) {
-      throw new Error(`Bundled blocklist failed validation: ${validation.error}`);
-    }
+async function scheduleRefresh(when) {
+  await browser.alarms.create(REFRESH_ALARM, { when });
+}
 
-    // Atomically persist the bundled list to IndexedDB, tagged with this extension version
-    blocklistMeta = await BlocklistDB.saveBlocklistAtomic(parsed.domains, {
-      bundledVersion: extensionVersion()
-    });
+async function ensureRefreshAlarm() {
+  if (!browser.alarms) return;
+  if (await browser.alarms.get(REFRESH_ALARM)) return;
+  const status = await getListStatus();
+  const due = status.lastSuccessAt ? status.lastSuccessAt + BlocklistCore.MAIN_LIST_REFRESH_MS : 0;
+  // Never sooner than a minute from now, so starting the browser doesn't wait on a download
+  await scheduleRefresh(Math.max(Date.now() + 60 * 1000, due));
+}
 
-    activeBlocklistSet = new Set(parsed.domains);
-    console.log(`Loaded bundled blocklist with ${activeBlocklistSet.size} domains.`);
-  } catch (err) {
-    console.error("Critical: Could not load bundled blocklist:", err);
+let refreshInFlight = null;
+
+// One download at a time; the alarm and "Check now" share it
+function refreshMainList() {
+  if (!refreshInFlight) {
+    refreshInFlight = downloadMainList().finally(() => { refreshInFlight = null; });
   }
+  return refreshInFlight;
+}
+
+async function downloadMainList() {
+  await backgroundReady;
+  const attemptAt = Date.now();
+  const errors = [];
+  let list = null;
+
+  for (const url of BlocklistCore.MAIN_LIST_URLS) {
+    try {
+      const response = await fetch(url, { cache: "no-store", credentials: "omit" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = BlocklistCore.validateMainList(await response.text());
+      if (!result.valid) throw new Error(result.error);
+      list = result;
+      break;
+    } catch (err) {
+      errors.push(`${new URL(url).hostname}: ${err.message}`);
+    }
+  }
+
+  const status = await getListStatus();
+  status.lastAttemptAt = attemptAt;
+
+  if (!list) {
+    status.lastError = errors.join("; ");
+    status.nextCheckAt = Date.now() + BlocklistCore.MAIN_LIST_RETRY_MS;
+    await browser.storage.local.set({ [BlocklistCore.MAIN_LIST_STATUS_KEY]: status });
+    await scheduleRefresh(status.nextCheckAt);
+    return { success: false, error: status.lastError };
+  }
+
+  const previousCount = activeBlocklistSet.size;
+  const diff = BlocklistCore.diffDomainLists(activeBlocklistSet, list.domains);
+  await saveMainList(list, "fetched");
+
+  Object.assign(status, {
+    lastSuccessAt: Date.now(),
+    lastError: null,
+    added: diff.added,
+    removed: diff.removed,
+    previousCount,
+    previousVersion: status.listVersion || null,
+    count: list.domains.length,
+    listVersion: list.header.version || null,
+    listModified: list.header.modified || null,
+    nextCheckAt: Date.now() + BlocklistCore.MAIN_LIST_REFRESH_MS
+  });
+  await browser.storage.local.set({ [BlocklistCore.MAIN_LIST_STATUS_KEY]: status });
+  await scheduleRefresh(status.nextCheckAt);
+  return { success: true, ...diff, count: list.domains.length };
+}
+
+if (typeof browser !== "undefined" && browser.alarms && browser.alarms.onAlarm) {
+  browser.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === REFRESH_ALARM) {
+      refreshMainList().catch((err) => console.warn("Main list download failed:", err));
+    }
+  });
 }
 
 /**
@@ -111,7 +225,7 @@ async function loadUserRules() {
 
 /**
  * Request Interception & Redirection:
- * Checks top-level page requests against the Main Blocklist, Allowlist, and Custom Blocks (in that order).
+ * Checks top-level page requests against the Allowlist, Main Blocklist, and Custom Blocks (in that order).
  * If blocked, the request is redirected to the local blocked/blocked.html before anything is sent.
  * Firefox holds the request while this (async) blocking listener runs, including while a
  * suspended event page wakes up and reloads the lists.
@@ -170,7 +284,7 @@ function blockedPageUrl(targetUrl, reason, matchedRule) {
 }
 
 /**
- * Messaging API to communicate with Popup and future Options page.
+ * Messaging API for the popup, options page and block page.
  */
 if (typeof browser !== "undefined" && browser.runtime && browser.runtime.onMessage) {
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -190,14 +304,21 @@ async function handleMessage(message) {
 
   switch (message.type) {
     case "GET_STATUS": {
-      const meta = await BlocklistDB.getMetadata();
+      const meta = blocklistMeta || await BlocklistDB.getMetadata();
       return {
         success: true,
         domainCount: activeBlocklistSet.size || (meta ? meta.domainCount : 0),
-        bundledVersion: meta ? meta.bundledVersion || null : null,
+        source: meta.source || null,
+        listVersion: meta.listVersion || null,
+        listModified: meta.listModified || null,
+        fetch: await getListStatus(),
         allowlistCount: userAllowlist.size,
         customBlocksCount: userCustomBlocks.size
       };
+    }
+
+    case "REFRESH_MAIN_LIST": {
+      return refreshMainList();
     }
 
     case "CHECK_URL": {
@@ -216,7 +337,7 @@ async function handleMessage(message) {
       const rule = BlocklistCore.normalizeRule(message.rule);
       if (!rule) return { success: false, error: "Not a valid rule" };
       userCustomBlocks.add(rule);
-      // The allowlist wins over custom blocks, so drop the same rule there or the block would do nothing
+      // The allowlist wins over blocks, so drop the same rule there or the block would do nothing
       userAllowlist.delete(rule);
       await BlocklistDB.setUserRules(userAllowlist, userCustomBlocks);
       return { success: true, rule, count: userCustomBlocks.size };
@@ -273,7 +394,7 @@ async function handleMessage(message) {
  * Work out what a loosening action would do and the paragraph it needs.
  * message: { action: "allow" | "unblock", rule, url? }. For "allow" from the block page, `url` is
  * the blocked page: the paragraph then names that full URL, if the rule really is what blocks it.
- * @returns {{ action, rule, target, text, url? } | { error, mainBlocklist? }}
+ * @returns {{ action, rule, target, text, url? } | { error }}
  */
 async function prepareLoosening(message) {
   const action = message.action;
@@ -282,14 +403,9 @@ async function prepareLoosening(message) {
   if (action === "allow") {
     rule = BlocklistCore.normalizeRule(message.rule);
     if (!rule) return { error: "Not a valid rule" };
-    // The main blocklist beats the allowlist, so such a rule would never do anything
-    const listed = BlocklistCore.mainBlocklistMatchForRule(rule, activeBlocklistSet);
-    if (listed) {
-      return { error: `${listed} is on the main blocklist and can't be allowed.`, mainBlocklist: listed };
-    }
     if (message.url) {
       const check = checkUrl(message.url);
-      if (check.blocked && check.reason === "custom_block" && check.matchedRule === rule) {
+      if (check.blocked && check.matchedRule === rule) {
         url = BlocklistCore.challengeTargetFromUrl(message.url);
       }
     }

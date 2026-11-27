@@ -12,6 +12,7 @@
   --yellow: #f7e23b;
   --yellow-deep: #e2cb1c;
   --red: #ff6b5a;
+  --green: #5fd47f;
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -269,21 +270,46 @@ body {
   color: var(--chalk-dim);
 }
 
-.source-state {
-  font-weight: 700;
-  color: var(--chalk);
+/* Main blocklist download status */
+.fetch-status {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
 }
 
-.source-state.warn {
-  color: var(--yellow);
-}
-
-.source-state.error {
-  color: var(--red);
-}
-
-.source-state.muted {
+.fetch-status dt {
   color: var(--chalk-faint);
+}
+
+.fetch-status dd {
+  margin: 0;
+  color: var(--chalk);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.fetch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* GitHub-style change counts: up = added, down = removed */
+.diff {
+  font-weight: 700;
+  margin-right: 12px;
+  white-space: nowrap;
+}
+
+.diff-added {
+  color: var(--green);
+}
+
+.diff-removed {
+  color: var(--red);
 }
 
 /* Rule format help */

@@ -158,17 +158,16 @@ async function testBlocking() {
 
   const ext = await openExt("popup/popup.html", { width: 360, height: 640 });
   const status = await waitForBlocklist(ext);
-  check(status.domainCount > 900000, "Background loaded blocklist", `${status.domainCount} domains${status.err ? ", " + status.err : ""}`);
+  check(status.domainCount > 50000, "Background loaded blocklist", `${status.domainCount} domains${status.err ? ", " + status.err : ""}`);
 
-  // The main list is only ever the bundled copy: no online refresh, alarms or refresh message
-  const manifestVersion = await ext.evaluate(() => browser.runtime.getManifest().version);
-  check(status.bundledVersion === manifestVersion, "Main blocklist comes from the bundled file", `${status.bundledVersion} vs ${manifestVersion}`);
-  const noRefresh = await ext.evaluate(async () => ({
-    alarmsApi: typeof browser.alarms,
-    refreshMsg: await browser.runtime.sendMessage({ type: "REFRESH_BLOCKLIST_NOW" })
-  }));
-  check(noRefresh.alarmsApi === "undefined" && noRefresh.refreshMsg && !noRefresh.refreshMsg.success,
-    "No refresh alarms or 'refresh now' message", JSON.stringify(noRefresh));
+  // First run uses the bundled HaGeZi copy and schedules the weekly download
+  check(status.source === "bundled" && /^\d{4}\.\d{4}\./.test(status.listVersion || "") && !status.fetch.lastSuccessAt,
+    "Main blocklist starts from the bundled HaGeZi copy", JSON.stringify({ source: status.source, version: status.listVersion }));
+  const alarm = await ext.evaluate(() => browser.alarms.get("refresh-main-list"));
+  check(alarm && alarm.scheduledTime > Date.now() && alarm.scheduledTime < Date.now() + 5 * 60 * 1000,
+    "First download is scheduled a minute after install", JSON.stringify(alarm));
+  const listExposed = await ext.evaluate(() => browser.runtime.getManifest().web_accessible_resources[0].resources.some((r) => r.startsWith("lists/")));
+  check(!listExposed, "The list isn't web-accessible");
 
   await screenshot(ext, "popup.png");
   const syncCard = await ext.evaluate(() => !!document.getElementById("btn-refresh-blocklist"));
@@ -201,7 +200,7 @@ async function testBlocking() {
     allowShown: !document.getElementById("btn-allow-site").hidden,
     note: document.getElementById("allow-note").hidden ? "" : document.getElementById("allow-note").textContent
   }));
-  check(!mainActions.allowShown && mainActions.note.length > 0, "Block page offers no 'Allow this site' for main-list blocks", JSON.stringify(mainActions));
+  check(mainActions.allowShown && !mainActions.note, "Block page offers 'Allow this site' for main-list blocks too", JSON.stringify(mainActions));
 
   // Unlisted site
   r = await visit("https://example.com/");
@@ -265,24 +264,19 @@ async function testBlocking() {
   const afterAllow = await send(ext, { type: "CHECK_URL", url: "https://example.com/" });
   check(afterAllow.blocked === false && afterAllow.reason === "allowlisted", "Allowlist overrides the custom block", JSON.stringify(afterAllow));
 
-  // The main blocklist can't be allowlisted: adds are refused...
-  const refused = await send(ext, { type: "ADD_ALLOWLIST", rule: "https://www.pornhub.com/some/page" });
-  check(!refused.success && /main blocklist/.test(refused.error || ""), "Allowlist refuses a page on a main-listed domain", JSON.stringify(refused));
-  const refusedSite = await send(ext, { type: "ADD_ALLOWLIST", rule: "pornhub.com" });
-  check(!refusedSite.success && !(await send(ext, { type: "GET_USER_RULES" })).allowlist.includes("pornhub.com"),
-    "Allowlist refuses a main-listed domain and stores nothing", JSON.stringify(refusedSite));
-  // ...and an allowlist rule saved before this change is kept but has no effect
-  await ext.evaluate(async () => {
-    const { user_allowlist = [] } = await browser.storage.local.get("user_allowlist");
-    await browser.storage.local.set({ user_allowlist: [...user_allowlist, "pornhub.com"] });
-  });
-  await sleep(300);
-  const ph = await send(ext, { type: "CHECK_URL", url: "https://pornhub.com/" });
-  check(ph.blocked && ph.reason === "main_blocklist", "An old allowlist rule can't override the main blocklist", JSON.stringify(ph));
-  r = await visit("https://pornhub.com/");
-  check(r.url.startsWith(BLOCKED) && r.url.includes("reason=main_blocklist"), "Main-listed site stays blocked with an old allowlist rule", r.url.slice(0, 120));
-  check((await send(ext, { type: "GET_USER_RULES" })).allowlist.includes("pornhub.com"), "Old allowlist rules are left in place");
+  // The allowlist overrides the main blocklist, through the same challenge
+  const mainCh = await send(ext, { type: "GET_CHALLENGE", action: "allow", rule: "pornhub.com", url: "https://www.pornhub.com/some/page#x" });
+  check(mainCh.success && mainCh.text === "I am willingly disabling https://www.pornhub.com/some/page",
+    "Allowing a main-listed site from its block page names the full URL", JSON.stringify(mainCh));
+  const noTyping = await send(ext, { type: "ADD_ALLOWLIST", rule: "pornhub.com", reason: "x" });
+  check(!noTyping.success && !(await send(ext, { type: "CHECK_URL", url: "https://pornhub.com/" })).reason.startsWith("allow"),
+    "Allowing a main-listed site still needs the paragraph", JSON.stringify(noTyping));
+  check((await loosen(ext, "ADD_ALLOWLIST", "pornhub.com")).success, "A main-listed site can be allowlisted");
+  const ph = await send(ext, { type: "CHECK_URL", url: "https://www.pornhub.com/" });
+  check(!ph.blocked && ph.reason === "allowlisted" && ph.matchedRule === "pornhub.com", "The allowlist overrides the main blocklist", JSON.stringify(ph));
   await send(ext, { type: "REMOVE_ALLOWLIST", rule: "pornhub.com" });
+  r = await visit("https://pornhub.com/");
+  check(r.url.startsWith(BLOCKED) && r.url.includes("reason=main_blocklist"), "Removing the allow rule blocks the site again", r.url.slice(0, 120));
 
   // In-page (pushState) navigation to a blocked URL. example.com was allowlisted above,
   // and the allowlist overrides custom block rules, so remove that first.
@@ -398,14 +392,6 @@ async function testOptionsPage(ext) {
   const err = await opts.evaluate(() => document.getElementById("blocklist-error").textContent);
   check(err.length > 0, "Options page rejects an invalid rule", err);
 
-  await opts.type("#allowlist-input", "xvideos.com");
-  await opts.click("#allowlist-form button");
-  await sleep(300);
-  const mainErr = await opts.evaluate(() => document.getElementById("allowlist-error").textContent);
-  check(/main blocklist/.test(mainErr) && !(await listed("allowlist-list")).includes("xvideos.com"),
-    "Options page explains that main-listed sites can't be allowed", mainErr);
-  await opts.evaluate(() => { document.getElementById("allowlist-input").value = ""; });
-
   // Allowing opens the challenge dialog; cancelling it saves nothing
   await opts.type("#allowlist-input", "allowed.example.org");
   await opts.click("#allowlist-form button");
@@ -463,23 +449,40 @@ async function testOptionsPage(ext) {
   await screenshot(opts, "options-log.png");
   await send(ext, { type: "REMOVE_ALLOWLIST", rule: "from-popup.example.org" });
 
-  // Main blocklist card: size and source repo status (the bundled list is never refreshed)
+  // Main blocklist card: size, download status, and "Check now" with the added/removed counts
   const count = await opts.evaluate(() => document.getElementById("mainlist-count").textContent);
   check(/^[\d,.\s]+ domains$/.test(count), "Options page shows the main blocklist size", count);
-  await opts.waitForFunction(() => document.getElementById("source-state").dataset.state, { timeout: 15000 }).catch(() => {});
-  const source = await opts.evaluate(() => ({
-    state: document.getElementById("source-state").dataset.state || "",
-    text: document.getElementById("source-state").textContent
+  const card = () => opts.evaluate(() => ({
+    last: document.getElementById("fetch-last").textContent,
+    changes: document.getElementById("fetch-changes").textContent,
+    added: (document.querySelector("#fetch-changes .diff-added") || {}).textContent || "",
+    removed: (document.querySelector("#fetch-changes .diff-removed") || {}).textContent || "",
+    version: document.getElementById("fetch-version").textContent,
+    next: document.getElementById("fetch-next").textContent,
+    error: document.getElementById("fetch-error").textContent
   }));
-  // The real answer changes with upstream, so only check that it resolved to a known state
-  check(["active", "archived", "deleted", "unknown"].includes(source.state) && source.text !== "Checking…",
-    "Options page shows the source repo status", JSON.stringify(source));
-  const card = await opts.evaluate(() => ({
-    refreshButton: !!document.getElementById("mainlist-refresh"),
-    note: document.getElementById("mainlist-note").textContent
-  }));
-  check(!card.refreshButton && /bundled/.test(card.note) && /isn't downloaded/.test(card.note),
-    "Options page has no 'Refresh now' and says the list is bundled", JSON.stringify(card));
+  let fetchCard = await card();
+  check(/^Not yet: using the copy bundled/.test(fetchCard.last) && fetchCard.changes === "None yet" && /^\d{4}\./.test(fetchCard.version),
+    "Before the first download the card says the bundled copy is in use", JSON.stringify(fetchCard));
+
+  await opts.click("#fetch-now");
+  await opts.waitForFunction(() => !document.getElementById("fetch-now").disabled &&
+    !/^Downloading/.test(document.getElementById("fetch-message").textContent), { timeout: 60000 }).catch(() => {});
+  fetchCard = await card();
+  const after = await send(ext, { type: "GET_STATUS" });
+  const f = after.fetch || {};
+  check(after.source === "fetched" && f.lastSuccessAt > Date.now() - 120000 && !f.lastError && after.domainCount === f.count,
+    "'Check now' downloads the list from HaGeZi", JSON.stringify({ source: after.source, count: after.domainCount, f }));
+  check(/^▲ [\d,.\s]+$/.test(fetchCard.added) && /^▼ [\d,.\s]+$/.test(fetchCard.removed) && !/^Not yet/.test(fetchCard.last) && !fetchCard.error,
+    "The card shows the last fetch and ▲ added / ▼ removed counts", JSON.stringify(fetchCard));
+  const nextAlarm = await opts.evaluate(() => browser.alarms.get("refresh-main-list"));
+  const week = 7 * 24 * 60 * 60 * 1000;
+  check(nextAlarm && Math.abs(nextAlarm.scheduledTime - (f.lastSuccessAt + week)) < 60000 && Math.abs(f.nextCheckAt - nextAlarm.scheduledTime) < 60000,
+    "The next download is scheduled a week later", JSON.stringify({ nextAlarm, nextCheckAt: f.nextCheckAt }));
+  const fetchedVisit = await visit("http://pornhub.com/");
+  check(fetchedVisit.url.startsWith(BLOCKED), "The downloaded list blocks", fetchedVisit.url.slice(0, 80));
+  await fetchedVisit.page.close().catch(() => {});
+  await screenshot(opts, "options-mainlist.png");
   await testBlockMessage(opts);
   await testChallengeParagraph(ext, opts);
   await opts.close();

@@ -59,12 +59,9 @@ document.addEventListener("DOMContentLoaded", () => {
     allowNoteEl.hidden = !text;
   };
 
-  // The allowlist only carves exceptions out of the user's own blocks; the main blocklist
-  // always wins, so offer "Allow this site" for custom blocks only.
-  if (reason === "custom_block") {
+  // The allowlist wins over both the main blocklist and custom blocks
+  if (reason === "custom_block" || reason === "main_blocklist") {
     btnAllowSite.hidden = false;
-  } else if (reason === "main_blocklist") {
-    showNote("Sites on the main blocklist can't be allowed.");
   }
 
   btnGoBack.addEventListener("click", () => {
