@@ -71,7 +71,7 @@ Adds go through `normalizeRule` (lowercase, trim, strip `scheme://` and `#fragme
 
 ## Status and ideas
 
-- Version **1.0.3** (adds the loosening challenge: typed paragraph + logged reason; time delays were considered and left out). The dev decides when to bump and sign.
+- Version **1.0.4** (adds the 30-minute grace period for removing a fresh custom block; 1.0.3 added the loosening challenge: typed paragraph + logged reason; time delays were considered and left out). The dev decides when to bump and sign.
 - Idea: add confirm button when blocking a site (the 30-minute grace period for removing a fresh block is done)
 
 ## Testing
