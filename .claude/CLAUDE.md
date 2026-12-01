@@ -70,9 +70,7 @@ Adds go through `normalizeRule` (lowercase, trim, strip `scheme://` and `#fragme
 ## Status and ideas
 
 - Version **1.0.3** (adds the loosening challenge: typed paragraph + logged reason; time delays were considered and left out). The dev decides when to bump and sign.
-- Idea: re-enable notice. `storage.session` is cleared on disable, browser restart and install/update; if its flag is missing at startup and neither `onStartup` nor `onInstalled` fires (wait briefly, they can arrive late), it was a re-enable, so open an extension page saying 3Blocker was off (approximate duration from a saved last-active timestamp). Needs testing in Firefox.
 - Idea: add confirm button when blocking a site as well as a 5 minute grace period to remove rule if mistake
-- Idea: removal friction dependent on whether another personal app gets implemented
 - Note: edge case detected with youtube and wildcard rule use
 
 ## Testing
