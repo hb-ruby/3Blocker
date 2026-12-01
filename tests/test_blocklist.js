@@ -53,7 +53,9 @@ async function runTests() {
   testBlockMessage();
   testPopupRules();
   testChallenge();
+  testGracePeriod();
   await testUnblockLog();
+  await testRuleAddedTimes();
 
   print("\n==========================================");
   print(`Results: ${passedTests}/${totalTests} tests passed.`);
@@ -442,12 +444,31 @@ function testChallenge() {
   assertEqual(Core.challengeTargetFromUrl("not a url"), "", "A bad URL gives no target");
 }
 
+function testGracePeriod() {
+  print("\n--- Grace period for new custom blocks ---");
+  const t = 1_000_000;
+  assertEqual(Core.RULE_GRACE_MS, 30 * 60 * 1000, "Grace period is 30 minutes");
+  assertEqual(Core.RULE_ADDED_KEY, "custom_block_added", "Added times live in storage.local custom_block_added");
+  assertEqual(Core.graceUntil(t, t), t + Core.RULE_GRACE_MS, "A rule just added is free to remove");
+  assertEqual(Core.graceUntil(t, t + Core.RULE_GRACE_MS - 1), t + Core.RULE_GRACE_MS, "Still free a moment before 30 minutes");
+  assertEqual(Core.graceUntil(t, t + Core.RULE_GRACE_MS), 0, "Not free after 30 minutes");
+  assertEqual(Core.graceUntil(undefined, t), 0, "A rule with no added time (older rule) gets no grace");
+  assertEqual(Core.graceUntil(t, t - 1000), 0, "A clock set back before the add gives no grace");
+}
+
 async function testUnblockLog() {
   print("\n--- Unblock log (memory fallback) ---");
   await DB.appendUnblockLog({ at: 1, action: "allow", rule: "a.com", reason: "one" });
   const log = await DB.appendUnblockLog({ at: 2, action: "unblock", rule: "b.com", reason: "two" });
   assertEqual(log.map((e) => e.rule).join(), "a.com,b.com", "Entries are kept oldest first");
   assertEqual(Core.UNBLOCK_LOG_KEY, "unblock_log", "Stored under storage.local unblock_log");
+}
+
+async function testRuleAddedTimes() {
+  print("\n--- Rule added times (memory fallback) ---");
+  assertEqual(JSON.stringify(await DB.getRuleAddedTimes()), "{}", "No added times at first");
+  await DB.setRuleAddedTimes({ "a.com": 5 });
+  assertEqual((await DB.getRuleAddedTimes())["a.com"], 5, "Added times are stored and read back");
 }
 
 // Execute tests

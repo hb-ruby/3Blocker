@@ -64,6 +64,31 @@ document.addEventListener("DOMContentLoaded", () => {
     btnAllowSite.hidden = false;
   }
 
+  // A custom block added in the last 30 minutes can be undone without the challenge
+  const btnUndo = document.getElementById("btn-undo-block");
+  if (reason === "custom_block" && matchedRule) {
+    browser.runtime.sendMessage({ type: "GET_USER_RULES" }).then((res) => {
+      const until = res && res.success && res.customBlockGrace ? res.customBlockGrace[matchedRule] : 0;
+      if (!until) return;
+      const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+      btnUndo.textContent = `Undo block (${mins} min left)`;
+      btnUndo.hidden = false;
+    }).catch(() => {});
+  }
+
+  btnUndo.addEventListener("click", async () => {
+    btnUndo.disabled = true;
+    showNote("");
+    const res = await browser.runtime.sendMessage({ type: "REMOVE_CUSTOM_BLOCK", rule: matchedRule })
+      .catch((e) => ({ success: false, error: String(e) }));
+    if (res && res.success && res.grace) {
+      if (targetUrl) window.location.href = targetUrl;
+      return;
+    }
+    btnUndo.hidden = true;
+    showNote("The 30 minutes to undo this block are up. Use \"Allow this site\" instead.");
+  });
+
   btnGoBack.addEventListener("click", () => {
     if (window.history.length > 1) {
       window.history.back();

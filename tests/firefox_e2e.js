@@ -125,6 +125,13 @@ async function loosen(ext, type, rule, reason = "e2e cleanup") {
   return send(ext, { type, rule, typed: ch.text, reason });
 }
 
+// End every custom block's grace period, as if it were added more than 30 minutes ago
+const expireGrace = (page) => page.evaluate(async () => {
+  const times = (await browser.storage.local.get("custom_block_added")).custom_block_added || {};
+  for (const rule of Object.keys(times)) times[rule] -= 31 * 60 * 1000;
+  await browser.storage.local.set({ custom_block_added: times });
+});
+
 // Fill in an open challenge (block page or options dialog) the way a person would: type, Next, reason, confirm
 async function completeChallenge(page, reason) {
   await page.waitForSelector(".challenge .challenge-input", { timeout: 5000 });
@@ -210,6 +217,11 @@ async function testBlocking() {
   await send(ext, { type: "ADD_CUSTOM_BLOCK", rule: "example.com" });
   r = await visit("https://example.com/");
   check(r.url.startsWith(BLOCKED) && r.url.includes("reason=custom_block"), "Custom-blocked site is redirected", r.url.slice(0, 120));
+
+  await r.page.waitForFunction(() => !document.getElementById("btn-undo-block").hidden, { timeout: 5000 }).catch(() => {});
+  check(await r.page.evaluate(() => !document.getElementById("btn-undo-block").hidden &&
+    /^Undo block \(\d+ min left\)$/.test(document.getElementById("btn-undo-block").textContent)),
+    "Block page offers 'Undo block' for a custom block added in the last 30 minutes");
 
   // Allowing needs the paragraph and a reason, and the message API checks both itself
   let refusedAllow = await send(ext, { type: "ADD_ALLOWLIST", rule: "example.com", reason: "skip it" });
@@ -366,7 +378,16 @@ async function testPopupBlocking(ext) {
 
   const rules = await send(ext, { type: "GET_USER_RULES" });
   check(!rules.allowlist.includes("example.net") && rules.customBlocks.includes("example.net"), "Popup only adds block rules");
-  await loosen(ext, "REMOVE_CUSTOM_BLOCK", "example.net");
+  check(rules.customBlockGrace["example.net"] > Date.now(), "A new block starts its 30-minute grace period", JSON.stringify(rules.customBlockGrace));
+
+  // Changed your mind (or just testing): the block page undoes a fresh block without the challenge
+  const logBefore = (await send(ext, { type: "GET_UNBLOCK_LOG" })).entries.length;
+  await r.page.waitForFunction(() => !document.getElementById("btn-undo-block").hidden, { timeout: 5000 }).catch(() => {});
+  await r.page.click("#btn-undo-block");
+  const undone = await waitForLanding(r.page, 10000);
+  check(undone.url.startsWith("https://example.net") && !(await send(ext, { type: "GET_USER_RULES" })).customBlocks.includes("example.net"),
+    "'Undo block' removes a fresh block and continues to the site", undone.url);
+  check((await send(ext, { type: "GET_UNBLOCK_LOG" })).entries.length === logBefore, "Undoing within the grace period isn't logged");
   await loosen(ext, "REMOVE_CUSTOM_BLOCK", "www.example.net/?from=popup");
 }
 
@@ -419,6 +440,28 @@ async function testOptionsPage(ext) {
   await sleep(300);
   check((await listed("allowlist-list")).includes("from-popup.example.org"), "Options page updates when rules change elsewhere");
   await screenshot(opts, "options.png");
+
+  // A rule added in the last 30 minutes is removed right away, without the dialog
+  const hint = await opts.evaluate(() => {
+    const item = [...document.querySelectorAll("#blocklist-list .rule-item")].find((li) => li.querySelector(".rule-text").textContent === "options-test.example.org/");
+    const h = item && item.querySelector(".grace-hint");
+    return h ? h.textContent : "";
+  });
+  check(/^Free to remove · (30|29) min$/.test(hint), "Options page marks a fresh block as free to remove", hint);
+  await send(ext, { type: "ADD_CUSTOM_BLOCK", rule: "grace.example.org" });
+  await sleep(300);
+  await opts.click('#blocklist-list button[aria-label="Remove grace.example.org"]');
+  await sleep(300);
+  check(!(await listed("blocklist-list")).includes("grace.example.org") && !(await opts.evaluate(() => document.getElementById("challenge-dialog").open)),
+    "Options page removes a fresh block without the challenge");
+
+  // Re-adding a rule that's already there doesn't restart its grace period
+  await send(ext, { type: "ADD_CUSTOM_BLOCK", rule: "options-test.example.org/" });
+  await expireGrace(opts);
+  const readd = await send(ext, { type: "ADD_CUSTOM_BLOCK", rule: "options-test.example.org/" });
+  check(readd.success && readd.graceUntil === null, "Re-adding an existing block doesn't reset the grace period", JSON.stringify(readd));
+  await sleep(300);
+  check(await opts.evaluate(() => !document.querySelector("#blocklist-list .grace-hint")), "The free-to-remove mark goes once the grace period ends");
 
   const noChallenge = await send(ext, { type: "REMOVE_CUSTOM_BLOCK", rule: "options-test.example.org/" });
   check(!noChallenge.success && (await listed("blocklist-list")).includes("options-test.example.org/"),
@@ -567,6 +610,7 @@ async function testChallengeParagraph(ext, opts) {
   await screenshot(opts, "options-paragraph.png");
 
   await send(ext, { type: "ADD_CUSTOM_BLOCK", rule: "paragraph.example.org" });
+  await expireGrace(ext);
   const ch = await send(ext, { type: "GET_CHALLENGE", action: "unblock", rule: "paragraph.example.org" });
   check(ch.text === custom.replace("[url]", "paragraph.example.org"), "The custom paragraph is asked for, with [url] filled in", ch.text);
   const old = await send(ext, { type: "REMOVE_CUSTOM_BLOCK", rule: "paragraph.example.org", typed: "I am willingly disabling paragraph.example.org", reason: "x" });

@@ -228,6 +228,14 @@ body {
   text-overflow: ellipsis;
 }
 
+.grace-hint {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--yellow);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .remove-btn {
   flex-shrink: 0;
   padding: 4px 10px;

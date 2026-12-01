@@ -25,6 +25,10 @@ give a reason. On the options page you can replace that sentence with a longer p
 own (put `[url]` in it to name the site), and see the **unblock log** of everything you've
 unblocked and why.
 
+Made a mistake, or just testing? For **30 minutes** after you add a block, you can remove it
+without the sentence: "Undo block" on its block page, or "Remove" on the options page (marked
+"Free to remove"). Re-adding a block that's already there doesn't restart the 30 minutes.
+
 The block page can also display a custom message, set on the options page.
 
 If 3Blocker is removed, Firefox opens a short page ([hb-ruby.github.io/3Blocker](https://hb-ruby.github.io/3Blocker/))

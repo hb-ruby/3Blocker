@@ -337,6 +337,32 @@
     return log;
   }
 
+  // When each custom block was first added ({ rule: ms }), for the grace period
+  const ADDED_KEY = "custom_block_added";
+  let memoryAdded = {};
+
+  async function getRuleAddedTimes() {
+    try {
+      if (typeof browser !== "undefined" && browser.storage && browser.storage.local) {
+        const data = await browser.storage.local.get(ADDED_KEY);
+        const value = data[ADDED_KEY];
+        return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      }
+    } catch (e) {
+      console.warn("Storage access failed:", e);
+    }
+    return Object.assign({}, memoryAdded);
+  }
+
+  async function setRuleAddedTimes(times) {
+    if (typeof browser !== "undefined" && browser.storage && browser.storage.local) {
+      await browser.storage.local.set({ [ADDED_KEY]: times });
+    } else {
+      memoryAdded = Object.assign({}, times);
+    }
+    return times;
+  }
+
   // The user's own challenge paragraph ("" if none)
   async function getChallengeParagraph() {
     try {
@@ -361,6 +387,8 @@
     getUnblockLog,
     appendUnblockLog,
     getChallengeParagraph,
+    getRuleAddedTimes,
+    setRuleAddedTimes,
     CHUNK_SIZE
   };
 

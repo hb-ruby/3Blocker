@@ -467,6 +467,23 @@
   const UNBLOCK_LOG_KEY = "unblock_log";
   const UNBLOCK_LOG_MAX = 1000;
 
+  // Grace period: a custom block can be removed without the challenge for RULE_GRACE_MS after it
+  // was first added (to undo a mistake or a test). Times live in storage.local RULE_ADDED_KEY as
+  // { rule: ms }; rules without a time (added before the grace period existed) never get it.
+  const RULE_GRACE_MS = 30 * 60 * 1000;
+  const RULE_ADDED_KEY = "custom_block_added";
+
+  /**
+   * When a rule added at `addedAt` stops being freely removable, or 0 if it isn't (no time,
+   * already past, or the clock reads earlier than `addedAt`, i.e. it was set back).
+   */
+  function graceUntil(addedAt, now) {
+    if (!Number.isFinite(addedAt) || !Number.isFinite(now)) return 0;
+    if (now < addedAt) return 0;
+    const until = addedAt + RULE_GRACE_MS;
+    return now < until ? until : 0;
+  }
+
   // Whitespace runs collapse to one space, so line breaks and double spaces never count as mistakes
   function cleanText(text) {
     return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
@@ -562,6 +579,9 @@
     REASON_MAX,
     UNBLOCK_LOG_KEY,
     UNBLOCK_LOG_MAX,
+    RULE_GRACE_MS,
+    RULE_ADDED_KEY,
+    graceUntil,
     validateChallengeParagraph,
     challengeText,
     challengeMatches,

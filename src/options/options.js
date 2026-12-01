@@ -93,16 +93,26 @@ document.addEventListener("DOMContentLoaded", () => {
     const res = await send({ type: "GET_USER_RULES" });
     if (!res || !res.success) return;
     for (const list of Object.values(lists)) {
-      render(list, res[list.key]);
+      render(list, res[list.key], list.removeChallenge ? res.customBlockGrace || {} : {});
     }
   }
 
-  function render(list, rules) {
+  // Custom blocks added in the last 30 minutes come off without the challenge; keep the
+  // countdown current and drop the hint once it runs out
+  setInterval(refresh, 30 * 1000);
+
+  function minutesLeft(until) {
+    return Math.max(1, Math.ceil((until - Date.now()) / 60000));
+  }
+
+  // grace: rule -> when its free removal ends (ms)
+  function render(list, rules, grace) {
     list.count.textContent = String(rules.length);
     list.empty.hidden = rules.length > 0;
     list.ul.replaceChildren(...rules.map((rule) => {
       const li = document.createElement("li");
       li.className = "rule-item";
+      const graceEnds = grace[rule];
 
       const text = document.createElement("span");
       text.className = "rule-text";
@@ -116,7 +126,12 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.setAttribute("aria-label", `Remove ${rule}`);
       btn.addEventListener("click", async () => {
         btn.disabled = true;
-        if (list.removeChallenge) {
+        // In the grace period the background removes it without the challenge; if the grace ran
+        // out meanwhile it asks for the paragraph instead, so fall through to the dialog
+        const freed = graceEnds ? await send({ type: list.remove, rule }) : null;
+        if (freed && freed.success) {
+          // Removed within the grace period
+        } else if (list.removeChallenge) {
           const res = await challenge(list.removeChallenge, rule, `Remove ${rule}`, "Remove");
           if (res && !res.success && !res.cancelled) list.error.textContent = res.error || "Could not remove the rule.";
         } else {
@@ -126,7 +141,16 @@ document.addEventListener("DOMContentLoaded", () => {
         await refresh();
       });
 
-      li.append(text, btn);
+      if (graceEnds) {
+        const hint = document.createElement("span");
+        hint.className = "grace-hint";
+        const mins = minutesLeft(graceEnds);
+        hint.textContent = `Free to remove · ${mins} min`;
+        hint.title = `Added recently: removing it needs no paragraph for ${mins} more minute${mins === 1 ? "" : "s"}`;
+        li.append(text, hint, btn);
+      } else {
+        li.append(text, btn);
+      }
       return li;
     }));
   }
@@ -314,7 +338,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Stay in sync when rules change elsewhere (popup buttons, block page "Allow this site")
   browser.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && (changes.user_allowlist || changes.user_custom_blocks)) {
+    if (area === "local" && (changes.user_allowlist || changes.user_custom_blocks || changes[BlocklistCore.RULE_ADDED_KEY])) {
       refresh();
     }
     if (area === "local" && changes[BlocklistCore.UNBLOCK_LOG_KEY]) refreshLog();

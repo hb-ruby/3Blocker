@@ -336,18 +336,23 @@ async function handleMessage(message) {
       return {
         success: true,
         allowlist: [...userAllowlist].sort(),
-        customBlocks: [...userCustomBlocks].sort()
+        customBlocks: [...userCustomBlocks].sort(),
+        customBlockGrace: await customBlockGrace()
       };
     }
 
     case "ADD_CUSTOM_BLOCK": {
       const rule = BlocklistCore.normalizeRule(message.rule);
       if (!rule) return { success: false, error: "Not a valid rule" };
+      // Only a rule that wasn't already there starts a grace period (re-adding doesn't reset it)
+      const isNew = !userCustomBlocks.has(rule);
       userCustomBlocks.add(rule);
       // The allowlist wins over blocks, so drop the same rule there or the block would do nothing
       userAllowlist.delete(rule);
       await BlocklistDB.setUserRules(userAllowlist, userCustomBlocks);
-      return { success: true, rule, count: userCustomBlocks.size };
+      await syncRuleAddedTimes(isNew ? rule : null);
+      const graceEnds = (await customBlockGrace())[rule] || null;
+      return { success: true, rule, count: userCustomBlocks.size, graceUntil: graceEnds };
     }
 
     case "GET_CHALLENGE": {
@@ -363,6 +368,16 @@ async function handleMessage(message) {
     // Loosening actions: need the challenge paragraph typed exactly, and a reason for the log
     case "REMOVE_CUSTOM_BLOCK":
     case "ADD_ALLOWLIST": {
+      // Within the grace period after adding it, a custom block comes off freely (not logged)
+      if (message.type === "REMOVE_CUSTOM_BLOCK" && typeof message.rule === "string") {
+        const rule = message.rule.toLowerCase().trim();
+        if (userCustomBlocks.has(rule) && (await customBlockGrace())[rule]) {
+          userCustomBlocks.delete(rule);
+          await BlocklistDB.setUserRules(userAllowlist, userCustomBlocks);
+          await syncRuleAddedTimes(null);
+          return { success: true, rule, count: userCustomBlocks.size, grace: true };
+        }
+      }
       const prep = await prepareLoosening({ ...message, action: message.type === "ADD_ALLOWLIST" ? "allow" : "unblock" });
       if (prep.error) return { success: false, ...prep };
       if (!BlocklistCore.challengeMatches(message.typed, prep.text)) {
@@ -379,6 +394,7 @@ async function handleMessage(message) {
         userCustomBlocks.delete(prep.rule);
       }
       await BlocklistDB.setUserRules(userAllowlist, userCustomBlocks);
+      await syncRuleAddedTimes(null);
       const entry = { at: Date.now(), action: prep.action, rule: prep.rule, reason };
       if (prep.url) entry.url = prep.url;
       await BlocklistDB.appendUnblockLog(entry);
@@ -395,6 +411,35 @@ async function handleMessage(message) {
     default:
       return { success: false, error: `Unknown message type: ${message.type}` };
   }
+}
+
+/**
+ * Custom blocks still in their grace period (removable without the challenge).
+ * @returns {Promise<Object<string, number>>} rule -> when the grace ends (ms)
+ */
+async function customBlockGrace(now = Date.now()) {
+  const times = await BlocklistDB.getRuleAddedTimes();
+  const grace = {};
+  for (const rule of userCustomBlocks) {
+    const until = BlocklistCore.graceUntil(times[rule], now);
+    if (until) grace[rule] = until;
+  }
+  return grace;
+}
+
+/**
+ * Keep the added-times of custom blocks still in their grace period, and start one for `added`.
+ * Expired and removed rules drop out, so an old rule re-added while still present gets no grace.
+ */
+async function syncRuleAddedTimes(added) {
+  const now = Date.now();
+  const times = await BlocklistDB.getRuleAddedTimes();
+  const next = {};
+  for (const rule of userCustomBlocks) {
+    if (BlocklistCore.graceUntil(times[rule], now)) next[rule] = times[rule];
+  }
+  if (added && userCustomBlocks.has(added)) next[added] = now;
+  await BlocklistDB.setRuleAddedTimes(next);
 }
 
 /**
