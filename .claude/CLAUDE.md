@@ -73,7 +73,6 @@ Adds go through `normalizeRule` (lowercase, trim, strip `scheme://` and `#fragme
 
 - Version **1.0.3** (adds the loosening challenge: typed paragraph + logged reason; time delays were considered and left out). The dev decides when to bump and sign.
 - Idea: add confirm button when blocking a site (the 30-minute grace period for removing a fresh block is done)
-- Note: edge case detected with youtube and wildcard rule use
 
 ## Testing
 

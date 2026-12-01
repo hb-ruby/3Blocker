@@ -341,6 +341,14 @@ function testWildcardRules() {
   assert(!blocked("https://notreddit.com/register").blocked, "Wildcard does not match a different domain ending in reddit.com");
   assert(!blocked("https://example.com/?u=reddit.com&type=media").blocked, "Wildcard must start at a domain boundary");
 
+  // YouTube Shorts: one path rule covers www., m. and the bare domain, not the rest of YouTube
+  const shorts = (url) => Core.checkUrlPrecedence(url, { customBlocks: new Set([Core.normalizeRule("youtube.com/shorts/*")]) });
+  assert(shorts("https://www.youtube.com/shorts/rYmRDYC1N1A").blocked, "youtube.com/shorts/* blocks a short on www.youtube.com");
+  assert(shorts("https://m.youtube.com/shorts/rYmRDYC1N1A?feature=share").blocked, "youtube.com/shorts/* blocks a short on m.youtube.com");
+  assert(shorts("https://www.youtube.com/shorts/").blocked, "youtube.com/shorts/* blocks the Shorts feed");
+  assert(!shorts("https://www.youtube.com/watch?v=rYmRDYC1N1A").blocked, "youtube.com/shorts/* leaves normal videos alone");
+  assert(!shorts("https://www.youtube.com/").blocked, "youtube.com/shorts/* leaves the YouTube home page alone");
+
   const dots = Core.checkUrlPrecedence("https://exampleXcom/", { customBlocks: new Set(["example.com*"]) });
   assert(!dots.blocked, "Dots in wildcard rules are literal");
 
